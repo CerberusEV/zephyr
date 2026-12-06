@@ -724,7 +724,12 @@ static int dwc2_handle_evt_din(const struct device *dev,
 		return dwc2_tx_fifo_write(dev, cfg, buf);
 	}
 
-	if (cfg->addr == USB_CONTROL_EP_IN && udc_ep_buf_has_zlp(buf)) {
+	/* A transfer that is a multiple of wMaxPacketSize ends with full-size
+	 * packets only; the host completes it on the ZLP the class requested.
+	 * Bulk and interrupt IN need it as much as the control data stage
+	 * (e.g. CDC-NCM: a host holds an NTB until the next short packet).
+	 */
+	if (udc_ep_buf_has_zlp(buf)) {
 		udc_ep_buf_clear_zlp(buf);
 		return dwc2_tx_fifo_write(dev, cfg, buf);
 	}
