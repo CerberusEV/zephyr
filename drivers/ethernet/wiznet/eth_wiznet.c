@@ -171,6 +171,23 @@ void wiznet_rx(const struct device *dev)
 	}
 	rx_len = sys_get_be16(header) - 2;
 
+	if (rx_len > NET_ETH_MAX_FRAME_SIZE) {
+		/* The 2-byte frame header is implausible, so the RX read
+		 * pointer is out of sync with the chip (e.g. after an SPI
+		 * glitch).  net_pkt_rx_alloc_with_buffer() clamps the
+		 * allocation to the MTU, so reading rx_len bytes into it
+		 * below would run past the fragment chain.  Drop everything
+		 * pending to resynchronize.
+		 */
+		LOG_ERR("%s: implausible frame size %u, flushing RX buffer",
+			dev->name, rx_len);
+		eth_stats_update_errors_rx(ctx->iface);
+		sys_put_be16(off + rx_buf_len, tmp);
+		wiznet_write(dev, cfg->regs->s0_rx_rd, tmp, 2);
+		wiznet_command(dev, WIZNET_S0_CR_RECV);
+		return;
+	}
+
 	pkt = net_pkt_rx_alloc_with_buffer(ctx->iface, rx_len, NET_AF_UNSPEC, 0,
 					   K_MSEC(CONFIG_ETH_WIZNET_TIMEOUT));
 	if (!pkt) {
@@ -208,9 +225,16 @@ void wiznet_rx(const struct device *dev)
 
 		read_len -= (uint16_t)frame_len;
 		pkt_buf = pkt_buf->frags;
-	} while (read_len > 0);
+	} while (read_len > 0 && pkt_buf != NULL);
 
-	if (net_recv_data(ctx->iface, pkt) < 0) {
+	if (read_len > 0) {
+		/* Allocated buffer was shorter than rx_len: never walk past
+		 * the fragment chain.  Drop the frame but still advance the
+		 * read pointer below so it is consumed.
+		 */
+		eth_stats_update_errors_rx(ctx->iface);
+		net_pkt_unref(pkt);
+	} else if (net_recv_data(ctx->iface, pkt) < 0) {
 		net_pkt_unref(pkt);
 	}
 
